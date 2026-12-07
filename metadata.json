@@ -1,0 +1,6 @@
+{
+  "name": "BaatCheet",
+  "description": "A Hinglish AI girl companion app with rich conversation topics, voice notes, and real-time voice calls.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
