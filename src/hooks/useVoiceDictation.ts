@@ -1,8 +1,19 @@
 import { useCallback, useRef, useState } from 'react';
+import { safeJsonFetch } from '../utils/safeFetch';
 
 interface UseVoiceDictationOptions {
   onTranscript: (text: string) => void;
   deviceId?: string;
+}
+
+interface BrowserSpeechRec {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -26,8 +37,18 @@ export function useVoiceDictation({ onTranscript, deviceId }: UseVoiceDictationO
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const speechRecRef = useRef<BrowserSpeechRec | null>(null);
+  const browserTranscriptRef = useRef<string>('');
 
   const stopRecording = useCallback(() => {
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+    }
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
     }
@@ -36,6 +57,36 @@ export function useVoiceDictation({ onTranscript, deviceId }: UseVoiceDictationO
   const startRecording = useCallback(async () => {
     setDictationError(null);
     chunksRef.current = [];
+    browserTranscriptRef.current = '';
+
+    // Run browser SpeechRecognition alongside MediaRecorder as an instant offline/Vercel fallback
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => BrowserSpeechRec; webkitSpeechRecognition?: new () => BrowserSpeechRec })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => BrowserSpeechRec })
+        .webkitSpeechRecognition;
+
+    if (SpeechRec) {
+      try {
+        const rec = new SpeechRec();
+        rec.lang = 'en-IN';
+        rec.continuous = true;
+        rec.interimResults = false;
+        rec.onresult = (ev) => {
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const item = ev.results[i];
+            if (item.isFinal && item[0]?.transcript) {
+              browserTranscriptRef.current = `${browserTranscriptRef.current} ${item[0].transcript}`.trim();
+            }
+          }
+        };
+        rec.onerror = () => {};
+        rec.start();
+        speechRecRef.current = rec;
+      } catch {
+        speechRecRef.current = null;
+      }
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -74,35 +125,53 @@ export function useVoiceDictation({ onTranscript, deviceId }: UseVoiceDictationO
 
         const recordedChunks = chunksRef.current;
         chunksRef.current = [];
-        if (recordedChunks.length === 0) return;
+        const fallbackText = browserTranscriptRef.current.trim();
+
+        if (recordedChunks.length === 0) {
+          if (fallbackText) onTranscript(fallbackText);
+          return;
+        }
 
         const blob = new Blob(recordedChunks, {
           type: recorder.mimeType || 'audio/webm',
         });
-        if (blob.size < 400) return;
+        if (blob.size < 400) {
+          if (fallbackText) onTranscript(fallbackText);
+          return;
+        }
 
         setIsTranscribing(true);
         try {
           const audioBase64 = await blobToBase64(blob);
-          const res = await fetch('/api/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              audioBase64,
-              mimeType: blob.type || 'audio/webm',
-            }),
-          });
-          const data = (await res.json()) as { transcript?: string; error?: string };
-          if (!res.ok) {
-            throw new Error(data.error || 'Could not transcribe audio.');
-          }
-          if (data.transcript && data.transcript.trim()) {
-            onTranscript(data.transcript.trim());
+          const result = await safeJsonFetch<{ transcript?: string; error?: string }>(
+            '/api/transcribe',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64,
+                mimeType: blob.type || 'audio/webm',
+              }),
+            }
+          );
+
+          if (result.ok && result.data?.transcript?.trim()) {
+            onTranscript(result.data.transcript.trim());
+          } else if (fallbackText) {
+            onTranscript(fallbackText);
+          } else if (!result.ok) {
+            setDictationError(
+              result.errorText || 'Awaaz clear nahi mili — thoda paas se bolkar try karein.'
+            );
           } else {
             setDictationError('Awaaz clear nahi mili — thoda paas se bolkar try karein.');
           }
-        } catch (err) {
-          setDictationError(err instanceof Error ? err.message : 'Transcription failed.');
+        } catch {
+          if (fallbackText) {
+            onTranscript(fallbackText);
+          } else {
+            setDictationError('Transcription failed.');
+          }
         } finally {
           setIsTranscribing(false);
         }
@@ -111,6 +180,14 @@ export function useVoiceDictation({ onTranscript, deviceId }: UseVoiceDictationO
       recorder.start(250);
       setIsRecording(true);
     } catch (err) {
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+        speechRecRef.current = null;
+      }
       const msg =
         err instanceof Error && err.name === 'NotAllowedError'
           ? 'Microphone permission allow karein.'

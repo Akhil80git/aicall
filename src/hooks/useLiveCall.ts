@@ -7,6 +7,7 @@ import {
   float32ToPcm16Base64,
 } from '../utils/audio';
 import { speakWithBrowserFemaleVoice, stopBrowserSpeech } from '../utils/browserSpeech';
+import { safeJsonFetch } from '../utils/safeFetch';
 
 export type CallState = 'idle' | 'connecting' | 'connected' | 'error';
 export type CallMode = 'live' | 'backup';
@@ -278,7 +279,7 @@ export function useLiveCall() {
     setOutputLevel(0.55);
 
     try {
-      const res = await fetch('/api/tts', {
+      const result = await safeJsonFetch<{ audioBase64?: string }>('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -287,13 +288,12 @@ export function useLiveCall() {
           voiceName: voiceNameRef.current,
         }),
       });
-      const data = (await res.json()) as { audioBase64?: string };
-      if (!res.ok || !data.audioBase64) {
+      if (!result.ok || !result.data?.audioBase64) {
         throw new Error('TTS unavailable');
       }
 
       if (!callActiveRef.current) return;
-      const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+      const audio = new Audio(`data:audio/wav;base64,${result.data.audioBase64}`);
       backupAudioRef.current = audio;
       await new Promise<void>((resolve) => {
         audio.onended = () => resolve();
@@ -322,25 +322,24 @@ export function useLiveCall() {
       const persona = PERSONAS.find((p) => p.id === personaIdRef.current) ?? PERSONAS[0];
       let replyText = '';
 
-      try {
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            personaId: personaIdRef.current,
-            messages: [],
-            userMessage: `${clean} (Reply briefly in 1-2 natural spoken Hinglish sentences for a phone call.)`,
-          }),
-        });
-        const data = (await res.json()) as { reply?: string };
-        if (!res.ok || !data.reply) {
-          throw new Error('Chat busy');
-        }
-        replyText = data.reply;
-      } catch {
+      const result = await safeJsonFetch<{ reply?: string }>('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personaId: personaIdRef.current,
+          messages: [],
+          userMessage: `${clean} (Reply briefly in 1-2 natural spoken Hinglish sentences for a phone call.)`,
+        }),
+      });
+
+      if (result.ok && result.data?.reply) {
+        replyText = result.data.reply;
+      } else {
         replyText = matchHinglishBankReply(clean, persona.name);
         setStatusNotice(
-          'AI server high demand mein hai (503) — Hinglish offline reply bank + device female voice use ho rahi hai.'
+          result.status === 404
+            ? 'Backup Call active — Hinglish offline reply bank + device female voice chal rahi hai.'
+            : 'AI server abhi busy hai — Hinglish offline reply bank + device female voice use ho rahi hai.'
         );
       }
 

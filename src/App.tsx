@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOpen, MessageSquare, Phone, PhoneOff, Users } from 'lucide-react';
 import {
   PERSONAS,
+  matchHinglishBankReply,
   type ChatMessage,
   type PersonaProfile,
 } from './data/hinglishDataset';
 import { useLiveCall, type LiveTranscriptLine } from './hooks/useLiveCall';
+import { safeJsonFetch } from './utils/safeFetch';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { VoiceCallStage } from './components/VoiceCallStage';
 import { TopicsLibrary } from './components/TopicsLibrary';
@@ -85,14 +87,11 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
-    fetch('/api/voices')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { voices?: VoiceOption[] } | null) => {
-        if (mounted && data?.voices && data.voices.length > 0) {
-          setVoices(data.voices);
-        }
-      })
-      .catch(() => {});
+    safeJsonFetch<{ voices?: VoiceOption[] }>('/api/voices').then((result) => {
+      if (mounted && result.ok && result.data?.voices && result.data.voices.length > 0) {
+        setVoices(result.data.voices);
+      }
+    });
     return () => {
       mounted = false;
     };
@@ -130,7 +129,7 @@ export default function App() {
       setIsSending(true);
 
       try {
-        const res = await fetch('/api/chat', {
+        const result = await safeJsonFetch<{ reply?: string; error?: string }>('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -139,15 +138,21 @@ export default function App() {
             userMessage: trimmed,
           }),
         });
-        const data = (await res.json()) as { reply?: string; error?: string };
-        if (!res.ok || !data.reply) {
-          throw new Error(data.error || 'Could not get a reply.');
+
+        let replyText = result.data?.reply;
+        if (!result.ok || !replyText) {
+          replyText = matchHinglishBankReply(trimmed, activePersona.name);
+          setChatError(
+            result.status === 503
+              ? 'AI server abhi high demand mein hai (503) — Hinglish offline reply bank active hai.'
+              : 'Live AI backend unreachable — Hinglish offline reply bank active hai.'
+          );
         }
 
         const aiMsg: ChatMessage = {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          text: data.reply,
+          text: replyText,
           timestamp: nowTimeLabel(),
           source: 'chat',
         };
@@ -162,7 +167,7 @@ export default function App() {
         setIsSending(false);
       }
     },
-    [activePersonaId, threads]
+    [activePersona.name, activePersonaId, threads]
   );
 
   const handleResetChat = useCallback(() => {

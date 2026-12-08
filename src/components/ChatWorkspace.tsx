@@ -4,6 +4,7 @@ import type { ChatMessage, PersonaProfile } from '../data/hinglishDataset';
 import { HINGLISH_TOPICS, SONG_RECOMMENDATIONS } from '../data/hinglishDataset';
 import { useVoiceDictation } from '../hooks/useVoiceDictation';
 import { speakWithBrowserFemaleVoice, stopBrowserSpeech } from '../utils/browserSpeech';
+import { safeJsonFetch } from '../utils/safeFetch';
 import { Avatar } from './Avatar';
 
 interface VoiceOption {
@@ -121,7 +122,7 @@ export function ChatWorkspace({
     setLoadingTtsId(msg.id);
 
     try {
-      const res = await fetch('/api/tts', {
+      const result = await safeJsonFetch<{ audioBase64?: string; error?: string }>('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -130,10 +131,13 @@ export function ChatWorkspace({
           voiceName: selectedVoice,
         }),
       });
-      const data = (await res.json()) as { audioBase64?: string; error?: string };
 
-      if (res.status === 503) {
-        setTtsError('AI voice server busy (503) — playing with device female voice.');
+      if (!result.ok || !result.data?.audioBase64) {
+        setTtsError(
+          result.status === 503
+            ? 'AI voice server busy (503) — playing with device female voice.'
+            : 'Playing with device female voice.'
+        );
         setPlayingMessageId(msg.id);
         setLoadingTtsId(null);
         await speakWithBrowserFemaleVoice(msg.text);
@@ -141,12 +145,8 @@ export function ChatWorkspace({
         return;
       }
 
-      if (!res.ok || !data.audioBase64) {
-        throw new Error(data.error || 'Could not generate voice note.');
-      }
-
-      ttsCacheRef.current.set(cacheKey, data.audioBase64);
-      const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+      ttsCacheRef.current.set(cacheKey, result.data.audioBase64);
+      const audio = new Audio(`data:audio/wav;base64,${result.data.audioBase64}`);
       audioRef.current = audio;
       setPlayingMessageId(msg.id);
       audio.onended = () => {
@@ -158,8 +158,11 @@ export function ChatWorkspace({
         setTtsError('Audio playback failed.');
       };
       await audio.play();
-    } catch (err) {
-      setTtsError(err instanceof Error ? err.message : 'Unable to play voice note.');
+    } catch {
+      setPlayingMessageId(msg.id);
+      setLoadingTtsId(null);
+      await speakWithBrowserFemaleVoice(msg.text);
+      setPlayingMessageId(null);
     } finally {
       setLoadingTtsId(null);
     }
