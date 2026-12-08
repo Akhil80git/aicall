@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, MessageSquare, Phone, PhoneOff, Users } from 'lucide-react';
+import { BookOpen, MessageSquare, Phone, PhoneOff, Settings, Users } from 'lucide-react';
 import {
   PERSONAS,
   matchHinglishBankReply,
@@ -12,8 +12,9 @@ import { ChatWorkspace } from './components/ChatWorkspace';
 import { VoiceCallStage } from './components/VoiceCallStage';
 import { TopicsLibrary } from './components/TopicsLibrary';
 import { CompanionsDirectory } from './components/CompanionsDirectory';
+import { SettingsPanel, type AppSettings } from './components/SettingsPanel';
 
-type ActiveTab = 'chat' | 'call' | 'topics' | 'companions';
+type ActiveTab = 'chat' | 'call' | 'topics' | 'companions' | 'settings';
 
 interface VoiceOption {
   id: string;
@@ -22,6 +23,31 @@ interface VoiceOption {
 }
 
 const STORAGE_KEY_THREADS = 'baatcheet_threads_v1';
+const STORAGE_KEY_SETTINGS = 'baatcheet_settings_v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  autoPlayVoiceNotes: false,
+  defaultCallMode: 'live',
+  replyStyle: 'balanced',
+};
+
+function getInitialSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      autoPlayVoiceNotes: Boolean(parsed.autoPlayVoiceNotes),
+      defaultCallMode: parsed.defaultCallMode === 'backup' ? 'backup' : 'live',
+      replyStyle:
+        parsed.replyStyle === 'short' || parsed.replyStyle === 'detailed'
+          ? parsed.replyStyle
+          : 'balanced',
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
 
 const DEFAULT_VOICES: VoiceOption[] = [
   { id: 'Kore', displayName: 'Kore', description: 'Warm, expressive female voice' },
@@ -57,6 +83,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [activePersonaId, setActivePersonaId] = useState<PersonaProfile['id']>('riya');
   const [threads, setThreads] = useState<Record<PersonaProfile['id'], ChatMessage[]>>(getInitialThreads);
+  const [settings, setSettings] = useState<AppSettings>(getInitialSettings);
   const [isSending, setIsSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [voices, setVoices] = useState<VoiceOption[]>(DEFAULT_VOICES);
@@ -84,6 +111,14 @@ export default function App() {
       // ignore storage quota issues
     }
   }, [threads]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+  }, [settings]);
 
   useEffect(() => {
     let mounted = true;
@@ -136,6 +171,7 @@ export default function App() {
             personaId: activePersonaId,
             messages: historySnapshot,
             userMessage: trimmed,
+            replyStyle: settings.replyStyle,
           }),
         });
 
@@ -167,7 +203,7 @@ export default function App() {
         setIsSending(false);
       }
     },
-    [activePersona.name, activePersonaId, threads]
+    [activePersona.name, activePersonaId, settings.replyStyle, threads]
   );
 
   const handleResetChat = useCallback(() => {
@@ -179,8 +215,25 @@ export default function App() {
     setChatError(null);
   }, [activePersonaId]);
 
+  const handleResetAllChats = useCallback(() => {
+    setThreads({
+      riya: PERSONAS[0].starterMessages,
+      meera: PERSONAS[1].starterMessages,
+      kavya: PERSONAS[2].starterMessages,
+    });
+    setChatError(null);
+  }, []);
+
+  const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   const handleLaunchVoiceCall = useCallback(
-    (scenario?: string, overridePersonaId?: PersonaProfile['id'], preferBackupMode = false) => {
+    (
+      scenario?: string,
+      overridePersonaId?: PersonaProfile['id'],
+      preferBackupMode?: boolean
+    ) => {
       const targetId = overridePersonaId ?? activePersonaId;
       if (overridePersonaId && overridePersonaId !== activePersonaId) {
         setActivePersonaId(overridePersonaId);
@@ -192,6 +245,11 @@ export default function App() {
         .map((m) => `${m.role === 'user' ? 'User' : targetPersona.name}: ${m.text}`)
         .join('\n');
 
+      const useBackup =
+        preferBackupMode !== undefined
+          ? preferBackupMode
+          : settings.defaultCallMode === 'backup';
+
       setActiveCallScenario(scenario);
       setActiveTab('call');
 
@@ -200,7 +258,7 @@ export default function App() {
         voiceName: targetVoice,
         scenario,
         recentContext: recentMsgs,
-        preferBackupMode,
+        preferBackupMode: useBackup,
         onTurnFinalized: (line: LiveTranscriptLine) => {
           setThreads((prev) => {
             const list = prev[targetId];
@@ -234,6 +292,7 @@ export default function App() {
     { id: 'call', label: 'Voice Call' },
     { id: 'topics', label: 'Topics & Data' },
     { id: 'companions', label: 'Companions' },
+    { id: 'settings', label: 'Settings' },
   ];
 
   return (
@@ -250,7 +309,7 @@ export default function App() {
             BaatCheet
           </button>
 
-          {/* Zone 2: 4 single-line nav links */}
+          {/* Zone 2: 5 single-line nav links */}
           <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
             {navItems.map((item) => {
               const isActive = activeTab === item.id;
@@ -307,6 +366,7 @@ export default function App() {
             chatError={chatError}
             selectedVoice={currentVoice}
             voices={voices}
+            autoPlayVoiceNotes={settings.autoPlayVoiceNotes}
             onSelectPersona={(id) => {
               setActivePersonaId(id);
               setChatError(null);
@@ -376,12 +436,33 @@ export default function App() {
             onStartCall={(id) => handleLaunchVoiceCall(undefined, id)}
           />
         )}
+
+        {activeTab === 'settings' && (
+          <SettingsPanel
+            personas={PERSONAS}
+            activePersonaId={activePersonaId}
+            selectedVoice={currentVoice}
+            voices={voices}
+            audioDevices={liveCall.audioDevices}
+            selectedMicId={liveCall.selectedMicId}
+            settings={settings}
+            onSelectPersona={(id) => {
+              setActivePersonaId(id);
+              setChatError(null);
+            }}
+            onSelectVoice={handleSelectVoice}
+            onSelectMic={liveCall.setSelectedMicId}
+            onRefreshMics={liveCall.refreshAudioDevices}
+            onUpdateSettings={handleUpdateSettings}
+            onResetAllChats={handleResetAllChats}
+          />
+        )}
       </main>
 
       {/* Mobile Thumb Bottom Tab Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-[#E6E8EE] grid grid-cols-4 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-[#E6E8EE] grid grid-cols-5 items-center"
       >
         <button
           type="button"
@@ -425,6 +506,17 @@ export default function App() {
         >
           <Users className="w-5 h-5" />
           <span className="text-[10px] font-medium mt-1">Girls</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('settings')}
+          className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer ${
+            activeTab === 'settings' ? 'text-[#D6285B]' : 'text-[#525866]'
+          }`}
+        >
+          <Settings className="w-5 h-5" />
+          <span className="text-[10px] font-medium mt-1">Settings</span>
         </button>
       </nav>
     </div>

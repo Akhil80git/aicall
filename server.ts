@@ -230,15 +230,24 @@ async function startServer() {
         personaId,
         messages = [],
         userMessage,
+        replyStyle = 'balanced',
       } = req.body as {
         personaId?: string;
         messages?: ChatMessage[];
         userMessage?: string;
+        replyStyle?: 'short' | 'balanced' | 'detailed';
       };
 
       if (!userMessage || typeof userMessage !== 'string' || !userMessage.trim()) {
         return res.status(400).json({ error: 'Message text is required.' });
       }
+
+      const styleNote =
+        replyStyle === 'short'
+          ? '\n\nKeep your reply super short and crisp (1 sentence).'
+          : replyStyle === 'detailed'
+            ? '\n\nReply warmly and expressively (3-5 sentences, adding playful follow-ups or a touch of shayari/music when fitting).'
+            : '';
 
       const persona = getPersona(personaId);
       const recentHistory = messages.slice(-24).map((m) => ({
@@ -258,7 +267,7 @@ async function startServer() {
             model: 'gemini-4-hydrogen',
             contents,
             config: {
-              systemInstruction: `${persona.systemInstruction}${buildDatasetContext()}`,
+              systemInstruction: `${persona.systemInstruction}${styleNote}${buildDatasetContext()}`,
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             },
           })
@@ -271,7 +280,7 @@ async function startServer() {
               model: 'gemini-3.1-flash-lite',
               contents,
               config: {
-                systemInstruction: `${persona.systemInstruction}${buildDatasetContext()}`,
+                systemInstruction: `${persona.systemInstruction}${styleNote}${buildDatasetContext()}`,
               },
             }),
           2

@@ -21,6 +21,7 @@ interface ChatWorkspaceProps {
   chatError: string | null;
   selectedVoice: string;
   voices: VoiceOption[];
+  autoPlayVoiceNotes: boolean;
   onSelectPersona: (id: PersonaProfile['id']) => void;
   onSelectVoice: (voiceId: string) => void;
   onSendMessage: (text: string) => Promise<void>;
@@ -44,6 +45,7 @@ export function ChatWorkspace({
   chatError,
   selectedVoice,
   voices,
+  autoPlayVoiceNotes,
   onSelectPersona,
   onSelectVoice,
   onSendMessage,
@@ -58,6 +60,9 @@ export function ChatWorkspace({
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ttsCacheRef = useRef<Map<string, string>>(new Map());
+  const lastAutoPlayedIdRef = useRef<string | null>(
+    messages[messages.length - 1]?.id ?? null
+  );
 
   const dictation = useVoiceDictation({
     onTranscript: (text) => {
@@ -68,6 +73,18 @@ export function ChatWorkspace({
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isSending]);
+
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    if (!last) return;
+    if (last.id === lastAutoPlayedIdRef.current) return;
+    lastAutoPlayedIdRef.current = last.id;
+
+    if (autoPlayVoiceNotes && last.role === 'assistant' && last.source === 'chat') {
+      handlePlayMessageAudio(last);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, autoPlayVoiceNotes]);
 
   useEffect(() => {
     return () => {
